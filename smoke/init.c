@@ -104,8 +104,39 @@ static int tasks(void) {
     return 0;
 }
 
+static int upstream(void) {
+    TEST(unshare(CLONE_NEWNS) == 0);
+    if (strcmp(VARIANT, "containers") == 0)
+        TEST(mount("devtmpfs", "/dev", "devtmpfs", 0, NULL) == 0);
+    TEST(mkdir("/dev/pts", 0755) == 0 || errno == EEXIST);
+    TEST(mount("devpts", "/dev/pts", "devpts", 0, NULL) == 0);
+    TEST(mount("cgroup2", "/sys/fs/cgroup", "cgroup2", 0, NULL) == 0);
+    TEST(dup2(STDOUT_FILENO, STDERR_FILENO) >= 0);
+    puts("SMOKE CHECK v6.5.0");
+    pid_t child = fork();
+    if (child == 0) {
+        execl("/check65", "droidspaces", "check", (char *)NULL);
+        _exit(120);
+    }
+    TEST(success(child));
+    puts("SMOKE CHECK v7.6.0");
+    child = fork();
+    if (child == 0) {
+        execl("/check76", "droidspaces", "check", "--json", (char *)NULL);
+        _exit(120);
+    }
+    TEST(success(child));
+    puts("SMOKE CHECK end");
+    return 0;
+}
+
 static int check(void) {
     TEST(common() == 0);
+    if (access("/check65", X_OK) == 0) {
+        pid_t probe = fork();
+        if (probe == 0) _exit(upstream());
+        TEST(success(probe));
+    }
     pid_t child = fork();
     if (child == 0) _exit(pivot());
     TEST(success(child));

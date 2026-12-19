@@ -41,3 +41,13 @@ On Ubuntu with qemu-system-arm, gcc-aarch64-linux-gnu, libc6-dev-arm64-cross
 and cpio installed, run **bash smoke/run.sh containers /path/to/Image**.
 Use **baseline** for the control. Only use a trusted image. The guest init is
 compiled into a temporary initramfs on each run.
+
+The optional **upstream_checks** input (locally, **UPSTREAM_CHECKS=true**)
+also runs the upstream Linux arm64 **droidspaces check** in the disposable
+guests. Each archive and executable is verified against the pinned SHA-256
+values for [v6.5.0](https://github.com/ravindu644/Droidspaces-OSS/releases/tag/v6.5.0)
+and [v7.6.0](https://github.com/ravindu644/Droidspaces-OSS/releases/tag/v7.6.0).
+No Debian package is installed. Only the check subcommand runs, and only inside
+the guest. The expected results are 10 of 10 mandatory checks for the container
+variant and two missing namespace features on the baseline. Optional features
+depend on the guest environment. This does not test an Android installation.
