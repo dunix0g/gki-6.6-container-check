@@ -1,0 +1,28 @@
+# Android 15 GKI 6.6.118 container compatibility check
+
+This project tests the arm64 4 KiB GKI release
+[android15-6.6-2026-01_r15](https://source.android.com/docs/core/architecture/kernel/gki-android15-6_6-release-builds).
+It is an independent build experiment. The kernel release string identifies the
+target module interface. The build is unofficial and has no device certification.
+
+Run the manual **GKI container compatibility** workflow in a public repository
+on standard Ubuntu runners. Choose the baseline, the container variant, or both.
+The baseline starts from the embedded Google configuration. Both variants use
+the same ACK revision, Android Clang r510928, 33 upstream arm64 symbol lists,
+module signature protection, and CFI. The container variant adds the options in
+[features.txt](features.txt) and the SysV IPC layout patch by
+[ll1zt](https://github.com/ll1zt/tb322fc-droidspaces-kernel/tree/42fc23218d42aa6dfec0f343f6814ac7bdd5ad3e/patches).
+The build checks SHA-256 before using either external binary data or the patch.
+
+Each job produces a raw Linux kernel, the final configuration, symbol CRCs, BTF
+type information, checksums and the corresponding source archive. Artifacts
+expire after one day. The Linux source and its changes are covered by the
+kernel's COPYING and LICENSES files. The archive contains the base tree. The
+container artifact also includes the exact patch applied by build.sh.
+
+To reproduce on Linux x86-64, install the Ubuntu prerequisites from
+[the workflow](.github/workflows/build.yml) and run
+**bash build.sh containers /path/to/a/new/directory** or select **baseline**.
+The output directory must be new. Check SHA256SUMS in the results directory.
+A successful compile does not establish device boot or hardware support.
+No device image, signing material, deployment or flashing workflow is provided.
