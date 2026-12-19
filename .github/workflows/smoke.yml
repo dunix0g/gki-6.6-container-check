@@ -1,0 +1,55 @@
+name: Arm64 kernel smoke tests
+on:
+  workflow_dispatch:
+    inputs:
+      source_run:
+        description: Successful build run with both artifacts
+        type: string
+        required: true
+      baseline_sha256:
+        description: Expected SHA-256 of the baseline Image
+        type: string
+        required: true
+      containers_sha256:
+        description: Expected SHA-256 of the container Image
+        type: string
+        required: true
+permissions:
+  contents: read
+  actions: read
+jobs:
+  smoke:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download and verify both images from this repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE: ${{ inputs.source_run }}
+          BASELINE: ${{ inputs.baseline_sha256 }}
+          CONTAINERS: ${{ inputs.containers_sha256 }}
+        shell: bash
+        run: |
+          [[ $SOURCE =~ ^[0-9]+$ && $BASELINE =~ ^[a-f0-9]{64}$ && $CONTAINERS =~ ^[a-f0-9]{64}$ ]]
+          gh run view "$SOURCE" --json workflowName,event,conclusion \
+            --jq '[.workflowName,.event,.conclusion] | join("/")' | grep -Fx 'GKI container compatibility/workflow_dispatch/success'
+          for v in baseline containers; do
+            gh run download "$SOURCE" -n "gki-6.6.118-$v" -D "$RUNNER_TEMP/$v"
+            test ! -L "$RUNNER_TEMP/$v/Image"
+          done
+          printf '%s  %s\n' "$BASELINE" "$RUNNER_TEMP/baseline/Image" \
+            "$CONTAINERS" "$RUNNER_TEMP/containers/Image" | sha256sum -c -
+      - name: Prepare the isolated Arm64 emulator
+        id: prepared
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-arm gcc-aarch64-linux-gnu libc6-dev-arm64-cross cpio
+      - name: Boot and check container features
+        run: bash smoke/run.sh containers "$RUNNER_TEMP/containers/Image"
+      - name: Boot and check the negative control
+        if: "!cancelled() && steps.prepared.outcome == 'success'"
+        run: bash smoke/run.sh baseline "$RUNNER_TEMP/baseline/Image"

@@ -26,3 +26,18 @@ To reproduce on Linux x86-64, install the Ubuntu prerequisites from
 The output directory must be new. Check SHA256SUMS in the results directory.
 A successful compile does not establish device boot or hardware support.
 No device image, signing material, deployment or flashing workflow is provided.
+
+## Diskless Arm64 tests
+
+The manual **Arm64 kernel smoke tests** workflow takes a successful build run
+and the two raw Image SHA-256 values. It checks the downloads before running
+either image under QEMU TCG on the generic Arm virt board with no attached
+storage or network. The tiny guest init uses real syscalls to test namespaces,
+private tmpfs root changes and interprocess communication. The baseline is a
+negative control for PID and IPC namespaces and both IPC mechanisms.
+These checks do not use Android, vendor modules, or tablet hardware.
+
+On Ubuntu with qemu-system-arm, gcc-aarch64-linux-gnu, libc6-dev-arm64-cross
+and cpio installed, run **bash smoke/run.sh containers /path/to/Image**.
+Use **baseline** for the control. Only use a trusted image. The guest init is
+compiled into a temporary initramfs on each run.
