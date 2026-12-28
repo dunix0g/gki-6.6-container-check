@@ -59,6 +59,7 @@ if [[ $variant == containers ]]; then
     while read -r feature; do
         common/scripts/config --file "$out/.config" --enable "$feature"
     done < "$repo/features.txt"
+    common/scripts/config --file "$out/.config" --disable TRIM_UNUSED_KSYMS
 fi
 export ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE_COMPAT=arm-linux-gnueabi-
 export KBUILD_BUILD_USER=gki KBUILD_BUILD_HOST=linux KBUILD_BUILD_VERSION=1
@@ -67,26 +68,56 @@ KBUILD_BUILD_TIMESTAMP=$(git -C common show -s --format=%cD HEAD)
 build=(make -C common O="$out" KERNELRELEASE="$release")
 "${build[@]}" olddefconfig
 common/scripts/diffconfig reference.config "$out/.config" | tee "$results/changes.txt"
-for flag in ARM64_4K_PAGES MODULES MODVERSIONS MODULE_SIG MODULE_SIG_PROTECT \
-    SYSTEM_TRUSTED_KEYRING TRIM_UNUSED_KSYMS CFI_CLANG DEBUG_INFO_BTF; do
+for flag in ARM64_4K_PAGES MODULES MODVERSIONS MODULE_SIG MODULE_SIG_ALL MODULE_SIG_PROTECT \
+    SYSTEM_TRUSTED_KEYRING LTO_NONE CFI_CLANG DEBUG_INFO_BTF; do
     grep -qx "CONFIG_$flag=y" "$out/.config" || { echo "Missing $flag"; exit 1; }
 done
 if [[ $variant == containers ]]; then
+    grep -qx '# CONFIG_TRIM_UNUSED_KSYMS is not set' "$out/.config" || { echo "Expected TRIM_UNUSED_KSYMS disabled"; exit 1; }
+    ! grep -q '^CONFIG_UNUSED_KSYMS_WHITELIST=' "$out/.config" || { echo "Unexpected UNUSED_KSYMS_WHITELIST"; exit 1; }
     while read -r feature; do
         grep -qx "CONFIG_$feature=y" "$out/.config" || { echo "Missing $feature"; exit 1; }
     done < "$repo/features.txt"
+else
+    grep -qx 'CONFIG_TRIM_UNUSED_KSYMS=y' "$out/.config" || { echo "Missing TRIM_UNUSED_KSYMS"; exit 1; }
 fi
+cp "$out/.config" "$results/kernel.config"
 df -h .
 "${build[@]}" -s -j"$(nproc)" Image modules
+cmp "$out/.config" "$results/kernel.config"
 test "$(cat "$out/include/config/kernel.release")" = "$release"
 test -s "$out/Module.symvers"
-grep -q 'module_layout' "$out/include/generated/gki_module_unprotected.h"
+if [[ $variant == containers ]]; then
+    ! grep -q '^[[:space:]]*"' "$out/include/generated/gki_module_unprotected.h" || { echo "Expected empty gki_module_unprotected.h"; exit 1; }
+else
+    grep -q 'module_layout' "$out/include/generated/gki_module_unprotected.h"
+fi
 grep -q '^[[:space:]]*"' "$out/include/generated/gki_module_protected_exports.h"
 cp "$out/arch/arm64/boot/Image" "$out/Module.symvers" "$out/abi_symbollist.raw" \
-    "$out/include/config/kernel.release" "$results/"
-cp "$out/.config" "$results/kernel.config"
+    "$out/include/config/kernel.release" \
+    "$out/include/generated/gki_module_unprotected.h" \
+    "$out/include/generated/gki_module_protected_exports.h" "$results/"
 llvm-objcopy --dump-section .BTF="$results/vmlinux.btf" "$out/vmlinux" "$out/btf-copy.elf"
 test -s "$results/vmlinux.btf"
+# Check that the files being published describe this exact arm64 Image.
+python3 -I -B - "$results" "$release" <<'PY'
+import gzip
+from pathlib import Path
+import sys
+
+root = Path(sys.argv[1])
+image = (root / "Image").read_bytes()
+if image[56:60] != b"ARM\x64" or b"Linux version " + sys.argv[2].encode() + b" " not in image:
+    raise SystemExit("Unexpected Image architecture or release")
+start = image.index(b"IKCFG_ST") + 8
+end = image.index(b"IKCFG_ED", start)
+if gzip.decompress(image[start:end]) != (root / "kernel.config").read_bytes():
+    raise SystemExit("Image configuration differs from the checked configuration")
+btf = (root / "vmlinux.btf").read_bytes()
+if not btf.startswith(b"\x9f\xeb\x01\x00") or image.count(btf) != 1:
+    raise SystemExit("BTF mismatch between Image and vmlinux")
+print("Verified Image architecture, release, embedded configuration and BTF")
+PY
 # Include the exact corresponding kernel sources. Exclude the build tree and keys.
 git -C common archive --format=tar --prefix=common/ HEAD | zstd -T2 -3 -o "$results/common.tar.zst"
 cp "$repo/build.sh" "$repo/prepare.py" "$repo/features.txt" "$repo/README.md" "$results/"
