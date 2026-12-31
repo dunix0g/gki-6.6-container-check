@@ -4,9 +4,9 @@ on:
     inputs:
       variant:
         type: choice
-        description: Select the build configurations
+        description: Select build (both = baseline and containers, btrfs is opt-in)
         default: both
-        options: [both, baseline, containers]
+        options: [both, baseline, containers, btrfs]
         required: true
 permissions:
   contents: read

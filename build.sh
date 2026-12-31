@@ -2,8 +2,8 @@
 # Compile Android Common Kernel on a clean Linux x86-64 host.
 set -euo pipefail
 export LC_ALL=C
-variant=${1:?select baseline or containers}
-case $variant in baseline|containers) ;; *) exit 2 ;; esac
+variant=${1:?select baseline, containers or btrfs}
+case $variant in baseline|containers|btrfs) ;; *) exit 2 ;; esac
 repo=$(cd "$(dirname "$0")" && pwd)
 mkdir -- "${2:?pass a new empty working directory}"
 cd "$2"
@@ -49,7 +49,7 @@ grep -Fq '477610d4d0d988e69dbc3fae4fe86bff3f07f2b5' "$results/clang.txt"
 pahole --version
 python3 -I -B "$repo/prepare.py" "$out"
 cp "$out/.config" reference.config
-if [[ $variant == containers ]]; then
+if [[ $variant != baseline ]]; then
     download "https://raw.githubusercontent.com/ll1zt/tb322fc-droidspaces-kernel/$ipc_rev/patches/0001-kabi-sysvipc-6.6.patch" \
         ipc.patch f451ff74cc6a69ed3198da3f3aac42497bc7bece36103d08bc6ddb8169597377
     git -C common apply --check "$work/ipc.patch"
@@ -60,6 +60,9 @@ if [[ $variant == containers ]]; then
         common/scripts/config --file "$out/.config" --enable "$feature"
     done < "$repo/features.txt"
     common/scripts/config --file "$out/.config" --disable TRIM_UNUSED_KSYMS
+    if [[ $variant == btrfs ]]; then
+        common/scripts/config --file "$out/.config" --enable BTRFS_FS --enable BTRFS_FS_POSIX_ACL
+    fi
 fi
 export ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE_COMPAT=arm-linux-gnueabi-
 export KBUILD_BUILD_USER=gki KBUILD_BUILD_HOST=linux KBUILD_BUILD_VERSION=1
@@ -72,12 +75,18 @@ for flag in ARM64_4K_PAGES MODULES MODVERSIONS MODULE_SIG MODULE_SIG_ALL MODULE_
     SYSTEM_TRUSTED_KEYRING LTO_NONE CFI_CLANG DEBUG_INFO_BTF; do
     grep -qx "CONFIG_$flag=y" "$out/.config" || { echo "Missing $flag"; exit 1; }
 done
-if [[ $variant == containers ]]; then
+if [[ $variant != baseline ]]; then
     grep -qx '# CONFIG_TRIM_UNUSED_KSYMS is not set' "$out/.config" || { echo "Expected TRIM_UNUSED_KSYMS disabled"; exit 1; }
     ! grep -q '^CONFIG_UNUSED_KSYMS_WHITELIST=' "$out/.config" || { echo "Unexpected UNUSED_KSYMS_WHITELIST"; exit 1; }
     while read -r feature; do
         grep -qx "CONFIG_$feature=y" "$out/.config" || { echo "Missing $feature"; exit 1; }
     done < "$repo/features.txt"
+    if [[ $variant == btrfs ]]; then
+        for feature in BTRFS_FS BTRFS_FS_POSIX_ACL BLK_CGROUP_PUNT_BIO CRYPTO_XXHASH \
+            RAID6_PQ XOR_BLOCKS ZSTD_COMPRESS ZSTD_DECOMPRESS; do
+            grep -qx "CONFIG_$feature=y" "$out/.config" || { echo "Missing $feature"; exit 1; }
+        done
+    fi
 else
     grep -qx 'CONFIG_TRIM_UNUSED_KSYMS=y' "$out/.config" || { echo "Missing TRIM_UNUSED_KSYMS"; exit 1; }
 fi
@@ -87,7 +96,7 @@ df -h .
 cmp "$out/.config" "$results/kernel.config"
 test "$(cat "$out/include/config/kernel.release")" = "$release"
 test -s "$out/Module.symvers"
-if [[ $variant == containers ]]; then
+if [[ $variant != baseline ]]; then
     ! grep -q '^[[:space:]]*"' "$out/include/generated/gki_module_unprotected.h" || { echo "Expected empty gki_module_unprotected.h"; exit 1; }
 else
     grep -q 'module_layout' "$out/include/generated/gki_module_unprotected.h"
@@ -118,6 +127,16 @@ if not btf.startswith(b"\x9f\xeb\x01\x00") or image.count(btf) != 1:
     raise SystemExit("BTF mismatch between Image and vmlinux")
 print("Verified Image architecture, release, embedded configuration and BTF")
 PY
+if [[ $variant == btrfs ]]; then
+    # Use the same build's module signatures and dependency metadata for a
+    # disposable Arm64 virt guest. Never put the build tree in the artifact.
+    stage=$work/modules-staged
+    "${build[@]}" -s INSTALL_MOD_PATH="$stage" INSTALL_MOD_STRIP=1 modules_install
+    moddir=$stage/lib/modules/$release
+    test -s "$moddir/modules.dep"
+    python3 -I -B "$repo/pack_virtio.py" "$moddir" "$results/virtio-modules.tar.gz"
+    cp "$repo/pack_virtio.py" "$results/"
+fi
 # Include the exact corresponding kernel sources. Exclude the build tree and keys.
 git -C common archive --format=tar --prefix=common/ HEAD | zstd -T2 -3 -o "$results/common.tar.zst"
 cp "$repo/build.sh" "$repo/prepare.py" "$repo/features.txt" "$repo/README.md" "$results/"

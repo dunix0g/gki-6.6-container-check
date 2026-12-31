@@ -27,6 +27,21 @@ The output directory must be new. Check SHA256SUMS in the results directory.
 A successful compile does not establish device boot or hardware support.
 No device image, signing material, deployment or flashing workflow is provided.
 
+## Optional Btrfs experiment
+
+Select `btrfs` explicitly in the build workflow, or use
+`bash build.sh btrfs /path/to/a/new/directory`. The existing `both` option
+still produces only the baseline and containers builds. The experiment uses
+the containers configuration and adds built-in Btrfs with POSIX ACL support.
+It verifies the selected dependencies, including the block cgroup I/O path
+and Zstd. The extra `virtio-modules.tar.gz` contains the installed
+`modules.dep` and the matching PCI and disk module closure in load order.
+It is intended for a disposable emulator. No modules are loaded by the build.
+
+Compare the BTF layouts (especially `struct blkcg_gq`), symbol CRCs and
+consumer requirements before interpreting any results. A successful build
+does not establish binary compatibility or authorize deployment.
+
 ## Diskless Arm64 tests
 
 The manual **Arm64 kernel smoke tests** workflow takes a successful build run
