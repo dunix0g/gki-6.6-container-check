@@ -2,8 +2,8 @@
 # Compile Android Common Kernel on a clean Linux x86-64 host.
 set -euo pipefail
 export LC_ALL=C
-variant=${1:?select baseline, containers or btrfs}
-case $variant in baseline|containers|btrfs) ;; *) exit 2 ;; esac
+variant=${1:?select a build variant}
+case $variant in baseline|containers|btrfs|punt-control) ;; *) exit 2 ;; esac
 repo=$(cd "$(dirname "$0")" && pwd)
 mkdir -- "${2:?pass a new empty working directory}"
 cd "$2"
@@ -62,6 +62,22 @@ if [[ $variant != baseline ]]; then
     common/scripts/config --file "$out/.config" --disable TRIM_UNUSED_KSYMS
     if [[ $variant == btrfs ]]; then
         common/scripts/config --file "$out/.config" --enable BTRFS_FS --enable BTRFS_FS_POSIX_ACL
+    elif [[ $variant == punt-control ]]; then
+        # A promptless bool cannot be reliably selected by editing .config.
+        # Set only its default in the pinned source and save the exact diff.
+        python3 -I -B - <<'PY'
+from pathlib import Path
+
+path = Path("common/block/Kconfig")
+old = "config BLK_CGROUP_PUNT_BIO\n\tbool\n"
+text = path.read_text()
+if text.count(old) != 1:
+    raise SystemExit("Review the block cgroup configuration")
+path.write_text(text.replace(old, old + "\tdefault y if BLK_CGROUP\n"))
+PY
+        git -C common diff --check -- block/Kconfig
+        git -C common diff -- block/Kconfig > "$results/punt-control.patch"
+        test -s "$results/punt-control.patch"
     fi
 fi
 export ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE_COMPAT=arm-linux-gnueabi-
@@ -86,6 +102,10 @@ if [[ $variant != baseline ]]; then
             RAID6_PQ XOR_BLOCKS ZSTD_COMPRESS ZSTD_DECOMPRESS; do
             grep -qx "CONFIG_$feature=y" "$out/.config" || { echo "Missing $feature"; exit 1; }
         done
+    elif [[ $variant == punt-control ]]; then
+        grep -qx 'CONFIG_BLK_CGROUP=y' "$out/.config"
+        grep -qx 'CONFIG_BLK_CGROUP_PUNT_BIO=y' "$out/.config"
+        grep -qx '# CONFIG_BTRFS_FS is not set' "$out/.config"
     fi
 else
     grep -qx 'CONFIG_TRIM_UNUSED_KSYMS=y' "$out/.config" || { echo "Missing TRIM_UNUSED_KSYMS"; exit 1; }

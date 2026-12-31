@@ -42,6 +42,13 @@ Compare the BTF layouts (especially `struct blkcg_gq`), symbol CRCs and
 consumer requirements before interpreting any results. A successful build
 does not establish binary compatibility or authorize deployment.
 
+The separate `punt-control` option starts from the same container baseline
+with Btrfs off. It sets the default of the hidden BLK_CGROUP_PUNT_BIO bool
+under BLK_CGROUP and includes the exact Kconfig diff in the artifact.
+Compare the final configuration against `containers` first. Only use this
+as a single-variable control when that bool is the sole effective change.
+Then compare the old and new CRC values and record offsets against `btrfs`.
+
 ## Diskless Arm64 tests
 
 The manual **Arm64 kernel smoke tests** workflow takes a successful build run
