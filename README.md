@@ -49,6 +49,16 @@ Compare the final configuration against `containers` first. Only use this
 as a single-variable control when that bool is the sole effective change.
 Then compare the old and new CRC values and record offsets against `btrfs`.
 
+The `btrfs-private` variant uses the exact `btrfs` configuration and applies
+[`blkcg-private.patch`](blkcg-private.patch) on top of the common IPC patch.
+The extra spinlock and pending bio list are kept next to the original
+`blkcg_gq` in one private allocation. The work item, reference lifetime,
+root-group fallback, vendor field and module version checks are retained.
+The patch targets only the pinned ACK commit and is included in the artifact.
+Check all pre-existing exports, structure layouts, and actual driver loads.
+Exercise non-root cgroups under writeback, since root-only I/O skips the
+asynchronous queue. This is a research kernel for isolated testing.
+
 ## Diskless Arm64 tests
 
 The manual **Arm64 kernel smoke tests** workflow takes a successful build run

@@ -1,0 +1,140 @@
+diff --git a/block/blk-cgroup.c b/block/blk-cgroup.c
+index 916cf4f907b36e87e4a8ed0d7c1fefe68c2aafae..4dddf8728ef6971429d56ab2007f3e22925b2049 100644
+--- a/block/blk-cgroup.c
++++ b/block/blk-cgroup.c
+@@ -116,6 +116,27 @@ static bool blkcg_policy_enabled(struct request_queue *q,
+ 	return pol && test_bit(pol->plid, q->blkcg_pols);
+ }
+ 
++/*
++ * Keep the block cgroup interface independent of PUNT_BIO. Every blkg,
++ * including the root, comes from blkg_alloc(). The private queue lives
++ * in the same allocation and follows the same reference and RCU lifetime.
++ * Keep async_bio_work/free_work in the original object.
++ */
++struct blkg_storage {
++	struct blkcg_gq		blkg;
++#ifdef CONFIG_BLK_CGROUP_PUNT_BIO
++	spinlock_t		async_bio_lock;
++	struct bio_list		async_bios;
++#endif
++};
++
++static_assert(offsetof(struct blkg_storage, blkg) == 0);
++
++static inline struct blkg_storage *blkg_storage_of(struct blkcg_gq *blkg)
++{
++	return container_of(blkg, struct blkg_storage, blkg);
++}
++
+ static void blkg_free_workfn(struct work_struct *work)
+ {
+ 	struct blkcg_gq *blkg = container_of(work, struct blkcg_gq,
+@@ -144,7 +165,7 @@ static void blkg_free_workfn(struct work_struct *work)
+ 	blk_put_queue(q);
+ 	free_percpu(blkg->iostat_cpu);
+ 	percpu_ref_exit(&blkg->refcnt);
+-	kfree(blkg);
++	kfree(blkg_storage_of(blkg));
+ }
+ 
+ /**
+@@ -173,7 +194,7 @@ static void __blkg_release(struct rcu_head *rcu)
+ 	int cpu;
+ 
+ #ifdef CONFIG_BLK_CGROUP_PUNT_BIO
+-	WARN_ON(!bio_list_empty(&blkg->async_bios));
++	WARN_ON(!bio_list_empty(&blkg_storage_of(blkg)->async_bios));
+ #endif
+ 	/*
+ 	 * Flush all the non-empty percpu lockless lists before releasing
+@@ -211,16 +232,17 @@ static void blkg_async_bio_workfn(struct work_struct *work)
+ {
+ 	struct blkcg_gq *blkg = container_of(work, struct blkcg_gq,
+ 					     async_bio_work);
++	struct blkg_storage *storage = blkg_storage_of(blkg);
+ 	struct bio_list bios = BIO_EMPTY_LIST;
+ 	struct bio *bio;
+ 	struct blk_plug plug;
+ 	bool need_plug = false;
+ 
+ 	/* as long as there are pending bios, @blkg can't go away */
+-	spin_lock(&blkg->async_bio_lock);
+-	bio_list_merge(&bios, &blkg->async_bios);
+-	bio_list_init(&blkg->async_bios);
+-	spin_unlock(&blkg->async_bio_lock);
++	spin_lock(&storage->async_bio_lock);
++	bio_list_merge(&bios, &storage->async_bios);
++	bio_list_init(&storage->async_bios);
++	spin_unlock(&storage->async_bio_lock);
+ 
+ 	/* start plug only when bio_list contains at least 2 bios */
+ 	if (bios.head && bios.head->bi_next) {
+@@ -244,9 +266,11 @@ void blkcg_punt_bio_submit(struct bio *bio)
+ 	struct blkcg_gq *blkg = bio->bi_blkg;
+ 
+ 	if (blkg->parent) {
+-		spin_lock(&blkg->async_bio_lock);
+-		bio_list_add(&blkg->async_bios, bio);
+-		spin_unlock(&blkg->async_bio_lock);
++		struct blkg_storage *storage = blkg_storage_of(blkg);
++
++		spin_lock(&storage->async_bio_lock);
++		bio_list_add(&storage->async_bios, bio);
++		spin_unlock(&storage->async_bio_lock);
+ 		queue_work(blkcg_punt_bio_wq, &blkg->async_bio_work);
+ 	} else {
+ 		/* never bounce for the root cgroup */
+@@ -305,13 +329,15 @@ static inline struct blkcg *blkcg_parent(struct blkcg *blkcg)
+ static struct blkcg_gq *blkg_alloc(struct blkcg *blkcg, struct gendisk *disk,
+ 				   gfp_t gfp_mask)
+ {
++	struct blkg_storage *storage;
+ 	struct blkcg_gq *blkg;
+ 	int i, cpu;
+ 
+ 	/* alloc and init base part */
+-	blkg = kzalloc_node(sizeof(*blkg), gfp_mask, disk->queue->node);
+-	if (!blkg)
++	storage = kzalloc_node(sizeof(*storage), gfp_mask, disk->queue->node);
++	if (!storage)
+ 		return NULL;
++	blkg = &storage->blkg;
+ 	if (percpu_ref_init(&blkg->refcnt, blkg_release, 0, gfp_mask))
+ 		goto out_free_blkg;
+ 	blkg->iostat_cpu = alloc_percpu_gfp(struct blkg_iostat_set, gfp_mask);
+@@ -325,8 +351,8 @@ static struct blkcg_gq *blkg_alloc(struct blkcg *blkcg, struct gendisk *disk,
+ 	blkg->blkcg = blkcg;
+ 	blkg->iostat.blkg = blkg;
+ #ifdef CONFIG_BLK_CGROUP_PUNT_BIO
+-	spin_lock_init(&blkg->async_bio_lock);
+-	bio_list_init(&blkg->async_bios);
++	spin_lock_init(&storage->async_bio_lock);
++	bio_list_init(&storage->async_bios);
+ 	INIT_WORK(&blkg->async_bio_work, blkg_async_bio_workfn);
+ #endif
+ 
+@@ -365,7 +391,7 @@ out_free_iostat:
+ out_exit_refcnt:
+ 	percpu_ref_exit(&blkg->refcnt);
+ out_free_blkg:
+-	kfree(blkg);
++	kfree(storage);
+ 	return NULL;
+ }
+ 
+diff --git a/block/blk-cgroup.h b/block/blk-cgroup.h
+index 820f473a9d4a63ecb1eabfacf7e573589ad8a35e..b46abe3c6ad6ba2abe1f9123c44e425a8c731365 100644
+--- a/block/blk-cgroup.h
++++ b/block/blk-cgroup.h
+@@ -73,10 +73,6 @@ struct blkcg_gq {
+ 	struct blkg_iostat_set		iostat;
+ 
+ 	struct blkg_policy_data		*pd[BLKCG_MAX_POLS];
+-#ifdef CONFIG_BLK_CGROUP_PUNT_BIO
+-	spinlock_t			async_bio_lock;
+-	struct bio_list			async_bios;
+-#endif
+ 	union {
+ 		struct work_struct	async_bio_work;
+ 		struct work_struct	free_work;

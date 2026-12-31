@@ -3,7 +3,7 @@
 set -euo pipefail
 export LC_ALL=C
 variant=${1:?select a build variant}
-case $variant in baseline|containers|btrfs|punt-control) ;; *) exit 2 ;; esac
+case $variant in baseline|containers|btrfs|punt-control|btrfs-private) ;; *) exit 2 ;; esac
 repo=$(cd "$(dirname "$0")" && pwd)
 mkdir -- "${2:?pass a new empty working directory}"
 cd "$2"
@@ -60,8 +60,17 @@ if [[ $variant != baseline ]]; then
         common/scripts/config --file "$out/.config" --enable "$feature"
     done < "$repo/features.txt"
     common/scripts/config --file "$out/.config" --disable TRIM_UNUSED_KSYMS
-    if [[ $variant == btrfs ]]; then
+    if [[ $variant == btrfs || $variant == btrfs-private ]]; then
         common/scripts/config --file "$out/.config" --enable BTRFS_FS --enable BTRFS_FS_POSIX_ACL
+        if [[ $variant == btrfs-private ]]; then
+            patch="$repo/blkcg-private.patch"
+            git -C common apply --check --whitespace=error "$patch"
+            git -C common apply --whitespace=error "$patch"
+            git -C common diff --check -- block
+            test "$(git -C common diff --name-only)" = \
+                $'block/blk-cgroup.c\nblock/blk-cgroup.h\ninclude/linux/sched.h'
+            cp "$patch" "$results/"
+        fi
     elif [[ $variant == punt-control ]]; then
         # A promptless bool cannot be reliably selected by editing .config.
         # Set only its default in the pinned source and save the exact diff.
@@ -97,7 +106,7 @@ if [[ $variant != baseline ]]; then
     while read -r feature; do
         grep -qx "CONFIG_$feature=y" "$out/.config" || { echo "Missing $feature"; exit 1; }
     done < "$repo/features.txt"
-    if [[ $variant == btrfs ]]; then
+    if [[ $variant == btrfs || $variant == btrfs-private ]]; then
         for feature in BTRFS_FS BTRFS_FS_POSIX_ACL BLK_CGROUP_PUNT_BIO CRYPTO_XXHASH \
             RAID6_PQ XOR_BLOCKS ZSTD_COMPRESS ZSTD_DECOMPRESS; do
             grep -qx "CONFIG_$feature=y" "$out/.config" || { echo "Missing $feature"; exit 1; }
@@ -147,7 +156,7 @@ if not btf.startswith(b"\x9f\xeb\x01\x00") or image.count(btf) != 1:
     raise SystemExit("BTF mismatch between Image and vmlinux")
 print("Verified Image architecture, release, embedded configuration and BTF")
 PY
-if [[ $variant == btrfs ]]; then
+if [[ $variant == btrfs || $variant == btrfs-private ]]; then
     # Use the same build's module signatures and dependency metadata for a
     # disposable Arm64 virt guest. Never put the build tree in the artifact.
     stage=$work/modules-staged
